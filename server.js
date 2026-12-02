@@ -131,10 +131,10 @@ app.get('/api/companies', auth, go(async (req, res) => {
 }));
 
 app.put('/api/companies/:id', auth, go(async (req, res) => {
-  const { name,gstin,cin_no,pan_no,address,city,state,phone,email,bank_name,bank_account,bank_ifsc,bank_branch,invoice_terms,invoice_footer,cgst_rate,sgst_rate,igst_rate,logo_url,default_sac,default_gst,prefix } = req.body;
+  const { name,gstin,cin_no,pan_no,address,city,state,phone,email,bank_name,bank_account,bank_ifsc,bank_branch,invoice_terms,invoice_footer,cgst_rate,sgst_rate,igst_rate,logo_url,default_sac,default_gst,prefix,invoice_start } = req.body;
   await pool.execute(
-    'UPDATE companies SET name=?,gstin=?,cin_no=?,pan_no=?,address=?,city=?,state=?,phone=?,email=?,bank_name=?,bank_account=?,bank_ifsc=?,bank_branch=?,logo_url=?,prefix=? WHERE id=?',
-    [name||'',gstin||'',cin_no||'',pan_no||'',address||'',city||'',state||'',phone||'',email||'',bank_name||'',bank_account||'',bank_ifsc||'',bank_branch||'',logo_url||null,prefix||'',req.params.id]
+    'UPDATE companies SET name=?,gstin=?,cin_no=?,pan_no=?,address=?,city=?,state=?,phone=?,email=?,bank_name=?,bank_account=?,bank_ifsc=?,bank_branch=?,logo_url=?,prefix=?,invoice_start=? WHERE id=?',
+    [name||'',gstin||'',cin_no||'',pan_no||'',address||'',city||'',state||'',phone||'',email||'',bank_name||'',bank_account||'',bank_ifsc||'',bank_branch||'',logo_url||null,prefix||'',parseInt(invoice_start)||1,req.params.id]
   );
   await pool.execute(
     `INSERT INTO company_settings (company_id,cgst_rate,sgst_rate,igst_rate,invoice_terms,invoice_footer,default_sac,default_gst)
@@ -282,7 +282,7 @@ app.post('/api/invoices', auth, go(async (req, res) => {
     const [[comp]] = await conn.execute('SELECT prefix,invoice_start FROM companies WHERE id=? FOR UPDATE', [company_id]);
     const prefix = comp.prefix || '';
     const [[last]] = await conn.execute('SELECT MAX(invoice_no_seq) AS s FROM invoices WHERE company_id=? AND invoice_no LIKE ?', [company_id, `${prefix}%`]);
-    const seq = (last.s || (comp.invoice_start - 1)) + 1;
+    const seq = Math.max((last.s || 0) + 1, comp.invoice_start || 1);
     const no  = `${prefix}${String(seq).padStart(3,'0')}`;
     const { calc, subtotal, cgst, sgst, igst, totalTax, roundOff, total } = calcTotals(lines, tax_type);
     const isIGST = tax_type === 'igst';
@@ -347,8 +347,39 @@ app.put('/api/invoices/:id', auth, go(async (req, res) => {
   finally { conn.release(); }
 }));
 
+app.delete('/api/invoices/:id', auth, go(async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[inv]] = await conn.execute('SELECT company_id, invoice_no_seq FROM invoices WHERE id=?', [req.params.id]);
+    if (!inv) { await conn.rollback(); return res.status(404).json({ error: 'Invoice not found' }); }
+    const [[comp]] = await conn.execute('SELECT prefix FROM companies WHERE id=?', [inv.company_id]);
+    const prefix = comp.prefix || '';
+    await conn.execute('DELETE FROM payments WHERE invoice_id=?', [req.params.id]);
+    await conn.execute('DELETE FROM invoice_items WHERE invoice_id=?', [req.params.id]);
+    await conn.execute('DELETE FROM invoices WHERE id=?', [req.params.id]);
+    const [later] = await conn.execute(
+      'SELECT id, invoice_no_seq FROM invoices WHERE company_id=? AND invoice_no_seq>? ORDER BY invoice_no_seq',
+      [inv.company_id, inv.invoice_no_seq]
+    );
+    for (const row of later) {
+      const newSeq = row.invoice_no_seq - 1;
+      const newNo  = `${prefix}${String(newSeq).padStart(3,'0')}`;
+      await conn.execute('UPDATE invoices SET invoice_no_seq=?, invoice_no=? WHERE id=?', [newSeq, newNo, row.id]);
+    }
+    await conn.commit();
+    res.json({ ok: true });
+  } catch(e) { await conn.rollback(); throw e; }
+  finally { conn.release(); }
+}));
+
 app.post('/api/invoices/:id/cancel', auth, go(async (req, res) => {
   await pool.execute("UPDATE invoices SET status='cancelled' WHERE id=?", [req.params.id]);
+  res.json({ ok: true });
+}));
+
+app.post('/api/invoices/:id/reopen', auth, go(async (req, res) => {
+  await pool.execute("UPDATE invoices SET status='issued' WHERE id=?", [req.params.id]);
   res.json({ ok: true });
 }));
 

@@ -151,7 +151,7 @@ function showApp() {
   showPage('dashboard');
 }
 
-function showPage(page) {
+function showPage(page, skipRender) {
   document.querySelectorAll('.content-page').forEach(el => el.classList.add('hidden'));
   document.querySelectorAll('.nav-link[data-page]').forEach(el => el.classList.remove('active'));
   const content = document.getElementById('content-' + page);
@@ -167,7 +167,7 @@ function showPage(page) {
     reports:       renderReports,
     settings:      renderSettings,
   };
-  if (renders[page]) renders[page]();
+  if (!skipRender && renders[page]) renders[page]();
 }
 
 document.querySelectorAll('.nav-link[data-page]').forEach(el => {
@@ -294,6 +294,8 @@ async function loadInvoices() {
               <button class="btn btn-sm btn-secondary" onclick="printInvoice(${i.id})">Print</button>
               ${i.status !== 'cancelled' ? `<button class="btn btn-sm btn-secondary" onclick="copyBill(${i.id})">Copy</button>` : ''}
               ${i.status !== 'cancelled' ? `<button class="btn btn-sm btn-danger" onclick="cancelInv(${i.id})">Cancel</button>` : ''}
+              ${i.status === 'cancelled' ? `<button class="btn btn-sm btn-secondary" onclick="reopenInv(${i.id})">Reopen</button>` : ''}
+              <button class="btn btn-sm btn-danger" onclick="deleteInv(${i.id},'${i.invoice_no}')">Delete</button>
             </div>
           </td>
         </tr>`).join('');
@@ -305,6 +307,18 @@ async function loadInvoices() {
 async function cancelInv(id) {
   if (!confirm('Cancel this invoice? This cannot be undone.')) return;
   try { await api('POST', `/api/invoices/${id}/cancel`); toast('Invoice cancelled'); loadInvoices(); }
+  catch(e) { toast(e.message, 'error'); }
+}
+
+async function deleteInv(id, no) {
+  if (!confirm(`Permanently delete invoice ${no}? All subsequent bill numbers will be re-sequenced.`)) return;
+  try { await api('DELETE', `/api/invoices/${id}`); toast('Invoice deleted & numbers re-sequenced'); loadInvoices(); }
+  catch(e) { toast(e.message, 'error'); }
+}
+
+async function reopenInv(id) {
+  if (!confirm('Reopen this invoice? It will become editable again.')) return;
+  try { await api('POST', `/api/invoices/${id}/reopen`); toast('Invoice reopened'); loadInvoices(); }
   catch(e) { toast(e.message, 'error'); }
 }
 
@@ -336,7 +350,9 @@ async function viewInvoice(id) {
             <button class="btn btn-secondary" onclick="copyBill(${id})">📋 Copy Bill</button>
             <button class="btn btn-primary"   onclick="editInvoice(${id})">✏ Edit</button>
             ${inv.payment_status !== 'paid' ? `<button class="btn btn-success" onclick="recordPayment(${id},${inv.total},${inv.amount_paid||0})">💰 Record Payment</button>` : ''}
-            <button class="btn btn-danger"    onclick="cancelInv2(${id})">✕ Cancel</button>` : ''}
+            <button class="btn btn-danger"    onclick="cancelInv2(${id})">✕ Cancel</button>` : `
+            <button class="btn btn-primary" onclick="reopenInv2(${id})">↺ Reopen Invoice</button>`}
+          <button class="btn btn-danger" onclick="deleteInv(${id},'${inv.invoice_no}')">🗑 Delete</button>
         </div>
       </div>
       <div class="grid-2 mb-4">
@@ -412,6 +428,12 @@ async function cancelInv2(id) {
   catch(e) { toast(e.message, 'error'); }
 }
 
+async function reopenInv2(id) {
+  if (!confirm('Reopen this invoice? It will become editable again.')) return;
+  try { await api('POST', `/api/invoices/${id}/reopen`); toast('Invoice reopened'); viewInvoice(id); }
+  catch(e) { toast(e.message, 'error'); }
+}
+
 function recordPayment(invId, total, paid) {
   const bal = parseFloat(total) - parseFloat(paid || 0);
   openModal('Record Payment', `
@@ -476,7 +498,7 @@ async function renderNewInvoice() {
 async function editInvoice(id) {
   EDIT_INVOICE_ID = id;
   await loadMasterData();
-  showPage('new-invoice');
+  showPage('new-invoice', true);
   try {
     const { invoice: inv, items } = await api('GET', `/api/invoices/${id}`);
     invoiceLines = items.map(i => ({
@@ -492,7 +514,7 @@ async function editInvoice(id) {
 async function copyBill(id) {
   EDIT_INVOICE_ID = null;
   await loadMasterData();
-  showPage('new-invoice');
+  showPage('new-invoice', true);
   try {
     const tpl = await api('GET', `/api/invoices/${id}/copy`);
     invoiceLines = tpl.lines && tpl.lines.length ? tpl.lines : [newLine()];
@@ -541,7 +563,10 @@ function buildInvoiceForm(inv) {
     </div>
 
     <div class="page-header">
-      <div><h1>${EDIT_INVOICE_ID ? 'Edit Invoice' : 'New Invoice'}</h1></div>
+      <div>
+        <h1>${EDIT_INVOICE_ID ? 'Edit Invoice' : 'New Invoice'}</h1>
+        ${EDIT_INVOICE_ID && inv.invoice_no ? `<div style="color:#718096;font-size:13px;margin-top:2px">Bill No: <b>${inv.invoice_no}</b></div>` : ''}
+      </div>
       <button class="btn btn-secondary" onclick="showPage('invoices')">Cancel</button>
     </div>
 
@@ -1197,6 +1222,7 @@ async function renderSettings() {
           <div class="form-group"><label>CIN Number</label><input id="s-cin" class="input" value="${c.cin_no||''}"></div>
           <div class="form-group"><label>PAN Number</label><input id="s-pan" class="input" value="${c.pan_no||''}"></div>
           <div class="form-group"><label>Invoice Prefix (e.g. RNT/26/)</label><input id="s-prefix" class="input" value="${c.prefix||''}"></div>
+          <div class="form-group"><label>Next Bill Number</label><input type="number" id="s-invoice-start" class="input" value="${c.invoice_start||1}" min="1" placeholder="e.g. 1"><p style="font-size:11px;color:#718096;margin-top:4px">Next invoice will be: <b>${(c.prefix||'')}${String(c.invoice_start||1).padStart(3,'0')}</b></p></div>
           <div class="form-group"><label>Phone</label><input id="s-phone" class="input" value="${c.phone||''}"></div>
           <div class="form-group" style="grid-column:1/-1"><label>Address</label><input id="s-addr" class="input" value="${c.address||''}"></div>
           <div class="form-group"><label>City</label><input id="s-city" class="input" value="${c.city||''}"></div>
@@ -1295,6 +1321,7 @@ async function saveSettings() {
     logo_url:       document.getElementById('s-logo')?.value   || '',
     default_sac:    document.getElementById('s-dsac')?.value   || '',
     default_gst:    parseFloat(document.getElementById('s-dgst')?.value) || 18,
+    invoice_start:  parseInt(document.getElementById('s-invoice-start')?.value) || 1,
   };
   try {
     await api('PUT', `/api/companies/${COMPANY.id}`, data);
